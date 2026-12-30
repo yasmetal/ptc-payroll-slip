@@ -14,43 +14,18 @@ const GAS_URL_KEY = 'ptc_payroll_gas_url';
 const THAI_MONTHS = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน',
   'กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
 
-// อีเมลเริ่มต้นของพนักงานแต่ละคน (แก้ไขได้ภายหลังในตารางเงินเดือน หรือแท็บสลิป)
-const DEFAULT_EMAILS = {
-  'Emp.001': 'kesara385860@gmail.com',
-  'Emp.002': 'nuriyah2655@gmail.com',
-  'Emp.003': 'kaewngamkhakayyaratn@gmail.com',
-  'Emp.004': 'jane.korada@gmail.com',
-  'Emp.005': 'khattiyanee25122549@gmail.com',
-  'Emp.006': 'sakunrat200646@gmail.com'
-};
-
 /* ---------------------------------------------------------------------
-   Default / seed data — real sample data copied from the source workbook
+   สถานะเริ่มต้น — ไม่มีข้อมูลพนักงานในโค้ด (repo เป็น public)
+   ข้อมูลจริงโหลดจาก Google Drive ผ่าน Apps Script
+   unsynced = ยังไม่เคยโหลดจาก/บันทึกลง Drive (ใช้เตือนก่อนเขียนทับ)
    --------------------------------------------------------------------- */
 function seedState(){
   return {
     company: 'บริษัท พัทธา คอร์ปอเรชั่น จำกัด',
-    employees: [
-      {id:'Emp.001', name:'เกศรา นาก้อนทอง (เฟิน)',      position:'หัวหน้าคลังและนำเข้า', department:'นำเข้าสินค้า', rate:15000, email:DEFAULT_EMAILS['Emp.001']},
-      {id:'Emp.002', name:'นูรียะห์ บาราเฮง (ยะห์)',        position:'เจ้าหน้า QC',          department:'QC สินค้า',   rate:11000, email:DEFAULT_EMAILS['Emp.002']},
-      {id:'Emp.003', name:'กัญญารัตน์ แก้วงามขำ (กุ้ย)',    position:'แพ็คสินค้า',           department:'แพ็คสินค้า',  rate:10500, email:DEFAULT_EMAILS['Emp.003']},
-      {id:'Emp.004', name:'กรฎา พรหมสุวรรณ์ (เจน)',        position:'แพ็คสินค้า',           department:'แพ็คสินค้า',  rate:10500, email:DEFAULT_EMAILS['Emp.004']},
-      {id:'Emp.005', name:'ขัตติยานี สาริศรี (นุ่น)',       position:'นำเข้าสินค้า',         department:'นำเข้าสินค้า', rate:10500, email:DEFAULT_EMAILS['Emp.005']},
-      {id:'Emp.006', name:'สกุลรัตน์ ประดิษสุวรรณ์ (ต้า)',  position:'เจ้าหน้า QC',          department:'เจ้าหน้า QC', rate:10500, email:DEFAULT_EMAILS['Emp.006']}
-    ],
-    currentPeriod: '2026-06-30',
-    payPeriods: {
-      '2026-06-30': {
-        entries: {
-          'Emp.001': mkEntry({ssoRate:5}),
-          'Emp.002': mkEntry({ssoRate:5}),
-          'Emp.003': mkEntry({ssoRate:5}),
-          'Emp.004': mkEntry({ssoRate:5}),
-          'Emp.005': mkEntry({ssoRate:0, wht:315}),
-          'Emp.006': mkEntry({ssoRate:0, wht:315})
-        }
-      }
-    }
+    employees: [],
+    currentPeriod: '',
+    payPeriods: {},
+    unsynced: true
   };
 }
 
@@ -71,19 +46,30 @@ function loadLocalState(){
     const raw = localStorage.getItem(STORAGE_KEY);
     if(raw){
       const loaded = JSON.parse(raw);
-      backfillEmails(loaded);
-      return loaded;
+      return normalizeState(loaded);
     }
   }catch(e){ console.warn('load state failed', e); }
   return seedState();
 }
 
-// เติมอีเมลเริ่มต้นให้พนักงานที่เคยบันทึกไว้ก่อนมีฟีเจอร์นี้ (ไม่ทับอีเมลที่แก้ไขไว้แล้ว)
-function backfillEmails(s){
-  (s.employees||[]).forEach(emp=>{
-    if(!emp.email && DEFAULT_EMAILS[emp.id]) emp.email = DEFAULT_EMAILS[emp.id];
-    if(emp.email==null) emp.email = '';
+// Google Sheet แปลงวันที่งวดเป็น Date ทำให้ key ที่โหลดกลับมาเป็น "Tue Jun 30 2026 ..."
+// จึงแปลงกลับเป็น YYYY-MM-DD (ถ้ามี key ที่ถูกต้องอยู่แล้วให้ใช้ค่านั้น)
+function normalizePeriodKey(key){
+  const m = /^\w{3} (\w{3}) (\d{2}) (\d{4})\b/.exec(key);
+  if(!m) return key;
+  const month = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'].indexOf(m[1])+1;
+  return month ? `${m[3]}-${String(month).padStart(2,'0')}-${m[2]}` : key;
+}
+function normalizeState(s){
+  s.employees = s.employees || [];
+  s.employees.forEach(emp=>{ if(emp.email==null) emp.email = ''; });
+  const periods = s.payPeriods || {};
+  s.payPeriods = {};
+  Object.keys(periods).forEach(key=>{
+    const k = normalizePeriodKey(key);
+    if(k===key || !periods[k]) s.payPeriods[k] = periods[key];
   });
+  return s;
 }
 function saveLocalState(){
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -147,6 +133,10 @@ function renderPayrollTable(){
 
   const totals = {income:0,pos:0,ot:0,comm:0,bonus:0,other:0,sso:0,tax:0,pf:0,loan:0,wht:0,deduct:0,net:0};
 
+  if(!state.employees.length){
+    tbody.innerHTML = `<tr><td colspan="21" style="padding:24px;text-align:left">${escapeHtml(emptyMessage())}</td></tr>`;
+  }
+
   state.employees.forEach((emp, idx)=>{
     const entry = getEntry(emp.id);
     const r = calcRow(emp, entry);
@@ -202,6 +192,13 @@ function renderPayrollTable(){
   document.getElementById('tot_net').textContent = fmt(totals.net);
 
   renderSlipEmployeeOptions();
+}
+
+let driveLoading = false;
+function emptyMessage(){
+  if(driveLoading) return 'กำลังโหลดข้อมูลพนักงานจาก Google Drive...';
+  if(!getGasUrl()) return 'ยังไม่มีข้อมูลพนักงาน — กด ⚙ ตั้งค่า แล้ววาง Apps Script Web App URL เพื่อโหลดข้อมูลจาก Google Drive';
+  return 'ยังไม่มีข้อมูลพนักงาน — กด "↻ โหลดข้อมูลจาก Google Drive"';
 }
 
 function escapeHtml(s){
@@ -280,7 +277,7 @@ document.getElementById('btnAddEmployee').addEventListener('click', ()=>{
   let n = state.employees.length+1;
   let newId = 'Emp.'+String(n).padStart(3,'0');
   while(state.employees.some(e=>e.id===newId)){ n++; newId='Emp.'+String(n).padStart(3,'0'); }
-  state.employees.push({id:newId, name:'', position:'', department:'', rate:0});
+  state.employees.push({id:newId, name:'', position:'', department:'', rate:0, email:''});
   saveLocalState();
   renderPayrollTable();
 });
@@ -666,11 +663,15 @@ document.getElementById('btnSaveSettings').addEventListener('click', ()=>{
   setGasUrl(document.getElementById('gasUrlInput').value.trim());
   updateSyncStatus();
   document.getElementById('settingsModal').classList.remove('open');
+  autoLoadFromDrive();
 });
 
 document.getElementById('btnSaveDrive').addEventListener('click', async ()=>{
   const url = getGasUrl();
   if(!url){ alert('กรุณาตั้งค่า Apps Script Web App URL ก่อน (ปุ่ม ⚙ ตั้งค่า)'); return; }
+  // การบันทึกเขียนทับข้อมูลใน Drive ทั้งหมด จึงกันกรณีเบราว์เซอร์นี้ยังว่างหรือยังไม่เคยโหลด
+  if(!state.employees.length){ alert('ยังไม่มีข้อมูลพนักงานในหน้านี้ จึงไม่บันทึก เพื่อไม่ให้ข้อมูลใน Google Drive ถูกเขียนทับด้วยค่าว่าง'); return; }
+  if(state.unsynced && !confirm('เบราว์เซอร์นี้ยังไม่เคยโหลดข้อมูลจาก Google Drive การบันทึกจะเขียนทับข้อมูลเดิมใน Drive ทั้งหมด ดำเนินการต่อ?')) return;
   const btn = document.getElementById('btnSaveDrive');
   const original = btn.textContent;
   btn.textContent = 'กำลังบันทึก...'; btn.disabled = true;
@@ -681,7 +682,7 @@ document.getElementById('btnSaveDrive').addEventListener('click', async ()=>{
       body: JSON.stringify({action:'save', payload: state})
     });
     const data = await res.json();
-    if(data.status==='ok'){ alert('บันทึกข้อมูลลง Google Drive สำเร็จ'); }
+    if(data.status==='ok'){ delete state.unsynced; saveLocalState(); alert('บันทึกข้อมูลลง Google Drive สำเร็จ'); }
     else { alert('บันทึกไม่สำเร็จ: '+(data.message||'unknown error')); }
   }catch(err){
     console.error(err);
@@ -691,34 +692,54 @@ document.getElementById('btnSaveDrive').addEventListener('click', async ()=>{
   }
 });
 
+async function fetchDriveState(){
+  const res = await fetch(getGasUrl()+'?action=load');
+  const data = await res.json();
+  if(data.status!=='ok' || !data.payload) throw new Error(data.message || 'ไม่พบข้อมูล');
+  return normalizeState(data.payload);
+}
+function applyDriveState(loaded){
+  state = loaded;
+  lockPeriodToToday();
+  companyNameInput.value = state.company;
+  document.getElementById('companyNameHeader').textContent = state.company;
+  renderPayrollTable();
+  renderSlip();
+}
+
 document.getElementById('btnLoadDrive').addEventListener('click', async ()=>{
-  const url = getGasUrl();
-  if(!url){ alert('กรุณาตั้งค่า Apps Script Web App URL ก่อน (ปุ่ม ⚙ ตั้งค่า)'); return; }
-  if(!confirm('การโหลดจะแทนที่ข้อมูลปัจจุบันในเบราว์เซอร์นี้ ดำเนินการต่อ?')) return;
+  if(!getGasUrl()){ alert('กรุณาตั้งค่า Apps Script Web App URL ก่อน (ปุ่ม ⚙ ตั้งค่า)'); return; }
+  if(state.employees.length && !confirm('การโหลดจะแทนที่ข้อมูลปัจจุบันในเบราว์เซอร์นี้ ดำเนินการต่อ?')) return;
   const btn = document.getElementById('btnLoadDrive');
   const original = btn.textContent;
   btn.textContent = 'กำลังโหลด...'; btn.disabled = true;
   try{
-    const res = await fetch(url+'?action=load');
-    const data = await res.json();
-    if(data.status==='ok' && data.payload){
-      state = data.payload;
-      lockPeriodToToday();
-      companyNameInput.value = state.company;
-      document.getElementById('companyNameHeader').textContent = state.company;
-      renderPayrollTable();
-      renderSlip();
-      alert('โหลดข้อมูลจาก Google Drive สำเร็จ');
-    } else {
-      alert('ไม่พบข้อมูล หรือโหลดไม่สำเร็จ: '+(data.message||''));
-    }
+    applyDriveState(await fetchDriveState());
+    alert('โหลดข้อมูลจาก Google Drive สำเร็จ');
   }catch(err){
     console.error(err);
-    alert('เชื่อมต่อ Google Drive ไม่สำเร็จ ตรวจสอบ URL และการ Deploy Apps Script (ดู README.md)');
+    alert('โหลดจาก Google Drive ไม่สำเร็จ: '+err.message+'\nตรวจสอบ URL และการ Deploy Apps Script (ดู README.md)');
   }finally{
     btn.textContent = original; btn.disabled = false;
   }
 });
+
+// โหลดอัตโนมัติเฉพาะเมื่อเบราว์เซอร์นี้ยังไม่มีข้อมูลพนักงาน (ไม่ทับงานที่กรอกค้างไว้)
+async function autoLoadFromDrive(){
+  if(state.employees.length || !getGasUrl() || driveLoading) return;
+  driveLoading = true;
+  renderPayrollTable();
+  try{
+    const loaded = await fetchDriveState();
+    if(!state.employees.length) applyDriveState(loaded);
+  }catch(err){
+    console.error(err);
+    alert('โหลดจาก Google Drive ไม่สำเร็จ: '+err.message+'\nตรวจสอบ URL และการ Deploy Apps Script (ดู README.md)');
+  }finally{
+    driveLoading = false;
+    if(!state.employees.length) renderPayrollTable();
+  }
+}
 
 /* ---------------------------------------------------------------------
    Init
@@ -727,3 +748,4 @@ document.getElementById('companyNameHeader').textContent = state.company;
 updateSyncStatus();
 renderPayrollTable();
 renderSlip();
+autoLoadFromDrive();
