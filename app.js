@@ -289,11 +289,40 @@ document.getElementById('btnAddEmployee').addEventListener('click', ()=>{
    Pay date control
    --------------------------------------------------------------------- */
 const payDateInput = document.getElementById('payDate');
-payDateInput.value = state.currentPeriod;
-payDateInput.addEventListener('change', ()=>{
-  state.currentPeriod = payDateInput.value;
-  if(!state.payPeriods[state.currentPeriod]) state.payPeriods[state.currentPeriod] = {entries:{}};
+
+// วันที่ปัจจุบันตามเวลาเครื่อง (ไม่ใช้ toISOString เพราะเป็น UTC วันที่จะเพี้ยนช่วงเช้ามืด)
+function todayStr(){
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
+
+// ล็อกงวดจ่ายเป็นวันที่ปัจจุบัน ถ้าวันนี้ยังไม่มีข้อมูล ให้ยกมาจากงวดล่าสุดก่อนหน้า:
+//   - เดือนเดียวกัน: คัดลอกทุกยอด (งานที่กรอกค้างไว้วันก่อนจะไม่หาย)
+//   - ข้ามเดือน: คัดลอกเฉพาะอัตราประกันสังคม ยอดอื่นเริ่มใหม่ (กันจ่าย OT/โบนัสซ้ำ)
+function lockPeriodToToday(){
+  const today = todayStr();
+  if(!state.payPeriods) state.payPeriods = {};
+  if(!state.payPeriods[today]){
+    const prev = Object.keys(state.payPeriods).filter(k=>k<today).sort().pop();
+    const entries = {};
+    if(prev){
+      const sameMonth = prev.slice(0,7)===today.slice(0,7);
+      Object.entries(state.payPeriods[prev].entries||{}).forEach(([id,e])=>{
+        entries[id] = mkEntry(sameMonth ? e : {ssoRate:e.ssoRate});
+      });
+    }
+    state.payPeriods[today] = {entries};
+  }
+  state.currentPeriod = today;
+  payDateInput.value = today;
   saveLocalState();
+}
+lockPeriodToToday();
+
+// เปิดหน้าค้างไว้ข้ามวัน: อัปเดตวันที่เมื่อกลับมาที่แท็บนี้
+document.addEventListener('visibilitychange', ()=>{
+  if(document.hidden || state.currentPeriod===todayStr()) return;
+  lockPeriodToToday();
   renderPayrollTable();
   renderSlip();
 });
@@ -674,9 +703,7 @@ document.getElementById('btnLoadDrive').addEventListener('click', async ()=>{
     const data = await res.json();
     if(data.status==='ok' && data.payload){
       state = data.payload;
-      if(!state.currentPeriod) state.currentPeriod = Object.keys(state.payPeriods||{})[0] || '2026-06-30';
-      saveLocalState();
-      payDateInput.value = state.currentPeriod;
+      lockPeriodToToday();
       companyNameInput.value = state.company;
       document.getElementById('companyNameHeader').textContent = state.company;
       renderPayrollTable();
